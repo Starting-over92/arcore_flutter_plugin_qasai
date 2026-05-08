@@ -54,6 +54,11 @@ class ArCoreController {
 
 //  UnsupportedHandler onUnsupported;
   ArCoreHitResultHandler? onPlaneTap;
+  /// Fires for ANY screen tap during a tracking session — even when no plane
+  /// is in view (e.g. tapping on the side of an animal). Backed by ARCore's
+  /// `Frame.hitTestInstantPlacement` with a default approximate depth of 2 m.
+  /// Requires `enableTapRecognizer: true`.
+  ArCoreHitResultHandler? onAnyTap;
   ArCorePlaneHandler? onPlaneDetected;
   String trackingState = '';
   ArCoreAugmentedImageTrackingHandler? onTrackingImage;
@@ -95,6 +100,17 @@ class ArCoreController {
                   (Map<dynamic, dynamic> h) => ArCoreHitTestResult.fromMap(h))
               .toList();
           onPlaneTap!(objects);
+        }
+        break;
+      case 'onAnyTap':
+        if (onAnyTap != null) {
+          final List<dynamic> input = call.arguments;
+          final objects = input
+              .cast<Map<dynamic, dynamic>>()
+              .map<ArCoreHitTestResult>(
+                  (Map<dynamic, dynamic> h) => ArCoreHitTestResult.fromMap(h))
+              .toList();
+          onAnyTap!(objects);
         }
         break;
       case 'onPlaneDetected':

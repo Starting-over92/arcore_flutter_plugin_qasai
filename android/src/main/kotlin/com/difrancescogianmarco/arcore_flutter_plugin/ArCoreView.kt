@@ -42,6 +42,12 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 class ArCoreView(val activity: Activity, context: Context, messenger: BinaryMessenger, id: Int, private val isAugmentedFaces: Boolean, private val debug: Boolean) : PlatformView, MethodChannel.MethodCallHandler {
+    companion object {
+        // Default approximate depth (meters) for hitTestInstantPlacement. Matches
+        // the user instruction "stand 2 meters from the animal's side".
+        private const val APPROX_DISTANCE_METERS = 2.0f
+    }
+
     private val methodChannel: MethodChannel = MethodChannel(messenger, "arcore_flutter_plugin_$id")
     //       private val activity: Activity = (context.applicationContext as FlutterApplication).currentActivity
     lateinit var activityLifecycleCallbacks: Application.ActivityLifecycleCallbacks
@@ -300,21 +306,49 @@ class ArCoreView(val activity: Activity, context: Context, messenger: BinaryMess
         val frame = arSceneView?.arFrame
         if (frame != null) {
             if (tap != null && frame.camera.trackingState == TrackingState.TRACKING) {
+                // 1. Existing plane-only path — preserve the original onPlaneTap API.
                 val hitList = frame.hitTest(tap)
-                val list = ArrayList<HashMap<String, Any>>()
+                val planeList = ArrayList<HashMap<String, Any>>()
                 for (hit in hitList) {
                     val trackable = hit.trackable
                     if (trackable is Plane && trackable.isPoseInPolygon(hit.hitPose)) {
-                        hit.hitPose
                         val distance: Float = hit.distance
                         val translation = hit.hitPose.translation
                         val rotation = hit.hitPose.rotationQuaternion
                         val flutterArCoreHitTestResult = FlutterArCoreHitTestResult(distance, translation, rotation)
-                        val arguments = flutterArCoreHitTestResult.toHashMap()
-                        list.add(arguments)
+                        planeList.add(flutterArCoreHitTestResult.toHashMap())
                     }
                 }
-                methodChannel.invokeMethod("onPlaneTap", list)
+                methodChannel.invokeMethod("onPlaneTap", planeList)
+
+                // 2. Instant-placement path — fires for ANY screen tap, even on a
+                //    cow's flank where no plane has been detected. Approximate
+                //    depth defaults to 2.0 m, matching the "stand 2 m away"
+                //    instruction. Tweak APPROX_DISTANCE_METERS if real-world
+                //    testing shows bias.
+                val anyList = ArrayList<HashMap<String, Any>>()
+                try {
+                    val instantHits = frame.hitTestInstantPlacement(
+                        tap.x,
+                        tap.y,
+                        APPROX_DISTANCE_METERS
+                    )
+                    for (hit in instantHits) {
+                        val distance: Float = hit.distance
+                        val translation = hit.hitPose.translation
+                        val rotation = hit.hitPose.rotationQuaternion
+                        val flutterArCoreHitTestResult =
+                            FlutterArCoreHitTestResult(distance, translation, rotation)
+                        anyList.add(flutterArCoreHitTestResult.toHashMap())
+                    }
+                } catch (t: Throwable) {
+                    // hitTestInstantPlacement requires Config.InstantPlacementMode
+                    // != DISABLED. If session config wasn't applied (e.g. ARCore
+                    // version mismatch), fall back silently and let onPlaneTap
+                    // remain the only path.
+                    debugLog("hitTestInstantPlacement failed: ${t.localizedMessage}")
+                }
+                methodChannel.invokeMethod("onAnyTap", anyList)
             }
         }
     }
@@ -547,6 +581,16 @@ class ArCoreView(val activity: Activity, context: Context, messenger: BinaryMess
                     }
                     config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     config.focusMode = Config.FocusMode.AUTO;
+                    // Enable instant placement so hitTestInstantPlacement returns
+                    // hits for ANY screen tap, not just on detected planes.
+                    // LOCAL_Y_UP keeps anchors gravity-aligned.
+                    try {
+                        config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
+                    } catch (t: Throwable) {
+                        // Older ARCore SDKs without this enum will fall back to
+                        // plane-only hit-tests. Existing onPlaneTap stays intact.
+                        Log.w(TAG, "InstantPlacementMode not available: ${t.localizedMessage}")
+                    }
                     session.configure(config)
                     arSceneView?.setupSession(session)
                 }
